@@ -1,0 +1,25 @@
+# review_detections.py: copy this file and change the paths (or use the start window instead).
+# Name your copy <something>_local.yaml: such files never go to git. Paths are relative to this repository's folder.
+csv: examples/detections.csv              # table of detections, any separator
+audio_dir: examples/audio                 # clips (<recording>_<clip start in s>.wav) or whole recordings, subfolders included
+out_dir: results/example_review           # answers and selected sounds
+reviewer: ""                              # your name, written with each answer
+# recordings_dir: /media/me/My drive      # original recordings, for detections without a clip
+
+species: []                               # only these, e.g. [Common Snipe]; [] = all
+sites: []                                 # only these; [] = all
+show_score: true                          # false: the score is hidden until you answer (better to estimate precision)
+
+# columns that the tool does not recognise by itself
+columns: {}                               # e.g. {start: debut, end: fin, species: espece, score: confiance, recording: fichier, site: lieu}
+datetime_column: datetime                 # start of the recording; leave out to read it in the file name
+# name_pattern: '(?P<recorder>\d+)_(?P<date>\d{8})_(?P<time>\d{6})(?:_(?P<clip>-?\d+))?'   # how file names are read
+context_s: 28                             # seconds on each side when a whole recording is read
+
+# spectrogram, all adjustable in the window
+view_seconds: 10
+n_fft: 1024                               # 256, 512, 1024, 2048 or 4096
+overlap: 75                               # %: 50, 75 or 87.5
+f_max: 0                                  # Hz; 0 = all
+db_range: 70
+cmap: magma                               # colours: magma, inferno, viridis, cividis, gray, gray_r (grey on white), ...

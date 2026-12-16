@@ -1,0 +1,25 @@
+# Data never goes to git: only code, docs, configs and the two public examples do.
+*.csv
+*.tsv
+*.xlsx
+*.txt
+*.wav
+*.mp3
+*.flac
+*.ogg
+*.gpkg
+*.geojson
+results/
+*_local.yaml
+!requirements.txt
+!examples/detections.csv
+!examples/audio/XC465999-bekass0508.mp3
+!examples/audio/XC792404-bekassine_meckern_stadlau_08042023_3_bearb.mp3
+
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+.claude/
+CLAUDE.md

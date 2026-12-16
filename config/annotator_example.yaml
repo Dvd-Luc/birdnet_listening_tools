@@ -1,0 +1,21 @@
+# annotator.py: copy this file and change the paths. Paths are relative to this repository's folder.
+audio_dir: examples/audio                 # recordings to annotate (wav, flac, ogg, mp3)
+labels_dir: results/example_labels        # one Audacity label file per recording is written here
+status_file: results/example_labels_status.csv
+categories: [Song, Call, Other, Unsure]   # your categories, at most 10: keys 1-9, then 0
+
+# spectrogram
+n_fft: 1024            # window; larger = finer frequencies, smaller = finer time
+hop_length: 256        # samples between two columns
+f_min: 0               # Hz
+f_max: 10000           # Hz
+db_range: 70           # contrast, also [ and ] in the window
+view_seconds: 20       # width shown when a recording opens
+
+# optional table of metadata
+# metadata_csv: my_recordings.csv
+# file_col: file-name  # column with the file names
+# q_col: q             # quality: best first
+# type_col: type       # for --type
+# group_cols: [site]   # take recordings evenly between these groups
+# show_tags: true      # false hides the file name and the tags while annotating
