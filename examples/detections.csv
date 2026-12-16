@@ -1,0 +1,20 @@
+start_time;end_time;species_english;confidence_score;site;wavefile;datetime
+0;3;Common Snipe;0.5892;Allemagne;XC465999-bekass0508.mp3;2019-04-10T05:08:00
+3;6;Common Snipe;0.9805;Allemagne;XC465999-bekass0508.mp3;2019-04-10T05:08:00
+3;6;Wilson's Snipe;0.2754;Allemagne;XC465999-bekass0508.mp3;2019-04-10T05:08:00
+6;9;Common Snipe;0.9617;Allemagne;XC465999-bekass0508.mp3;2019-04-10T05:08:00
+6;9;Wilson's Snipe;0.2827;Allemagne;XC465999-bekass0508.mp3;2019-04-10T05:08:00
+9;12;Common Snipe;0.9478;Allemagne;XC465999-bekass0508.mp3;2019-04-10T05:08:00
+9;12;Wilson's Snipe;0.2982;Allemagne;XC465999-bekass0508.mp3;2019-04-10T05:08:00
+12;15;Common Snipe;0.8303;Allemagne;XC465999-bekass0508.mp3;2019-04-10T05:08:00
+3;6;Common Snipe;0.6405;Autriche;XC792404-bekassine_meckern_stadlau_08042023_3_bearb.mp3;2023-04-08T20:30:00
+6;9;Corn Bunting;0.2998;Autriche;XC792404-bekassine_meckern_stadlau_08042023_3_bearb.mp3;2023-04-08T20:30:00
+9;12;Common Snipe;0.9929;Autriche;XC792404-bekassine_meckern_stadlau_08042023_3_bearb.mp3;2023-04-08T20:30:00
+12;15;European Robin;0.2622;Autriche;XC792404-bekassine_meckern_stadlau_08042023_3_bearb.mp3;2023-04-08T20:30:00
+15;18;Common Snipe;0.3365;Autriche;XC792404-bekassine_meckern_stadlau_08042023_3_bearb.mp3;2023-04-08T20:30:00
+18;21;Common Snipe;0.9321;Autriche;XC792404-bekassine_meckern_stadlau_08042023_3_bearb.mp3;2023-04-08T20:30:00
+21;24;Common Snipe;0.4429;Autriche;XC792404-bekassine_meckern_stadlau_08042023_3_bearb.mp3;2023-04-08T20:30:00
+24;27;Common Snipe;0.9698;Autriche;XC792404-bekassine_meckern_stadlau_08042023_3_bearb.mp3;2023-04-08T20:30:00
+30;33;Common Snipe;0.7853;Autriche;XC792404-bekassine_meckern_stadlau_08042023_3_bearb.mp3;2023-04-08T20:30:00
+33;36;Common Snipe;0.1703;Autriche;XC792404-bekassine_meckern_stadlau_08042023_3_bearb.mp3;2023-04-08T20:30:00
+36;39;Northern Lapwing;0.1613;Autriche;XC792404-bekassine_meckern_stadlau_08042023_3_bearb.mp3;2023-04-08T20:30:00
