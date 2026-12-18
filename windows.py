@@ -12,6 +12,7 @@ import numpy as np
 import soundfile as sf
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
+from matplotlib.image import AxesImage
 from matplotlib.patches import Rectangle
 from matplotlib.ticker import Locator
 
@@ -36,8 +37,42 @@ MIN_SOUND_S = 0.05                 # shorter drags are taken as clicks
 EDGE_PX = 6                        # a drag starting this close to the edge of the active sound moves the edge
 COLOURS = {"yes": "#1a7f4b", "no": "#b3382c", "uncertain": "#8a6d00"}
 TITLE = "BirdNET detections: review"
-HELP = ("Wheel or two fingers: zoom in time   |   + Shift: move left / right   |   + Ctrl: zoom in frequency   |   "
-        "Click and drag: select a sound")
+HELP = (("Zoom in time", "scroll up / down"), ("Move left / right", "Shift + scroll"),       # what for, how
+        ("Zoom in frequency", "Ctrl + scroll"), ("Select a sound", "click and drag"))
+HELP_SCROLL = "(scroll: mouse wheel, or two fingers on the trackpad)"
+
+
+class SpectrogramImage(AxesImage):
+    """An image whose pixels are picked directly in the spectrogram: matplotlib's own way is five times slower."""
+
+    def make_image(self, renderer, magnification=1.0, unsampled=False):
+        """Colours of the pixels of the axes: each takes the value of the bin and frame it falls in.
+
+        Args:
+            renderer (matplotlib.backend_bases.RendererBase): Not used.
+            magnification (float): Image pixels per screen pixel.
+            unsampled (bool): Not used.
+
+        Returns:
+            tuple[numpy.ndarray, float, float, None]: (RGBA rows from the bottom, left, bottom, no transform).
+        """
+        values, box = np.asarray(self.get_array()), self.axes.bbox
+        left, right, bottom, top = self.get_extent()
+        picked = []
+        for pixels, (first, last), (low, high), n_cells in (
+                (box.height, self.axes.get_ylim(), (bottom, top), values.shape[0]),
+                (box.width, self.axes.get_xlim(), (left, right), values.shape[1])):
+            n = max(1, round(pixels * magnification))
+            picked.append(np.floor((first + (np.arange(n) + 0.5) / n * (last - first) - low) / (high - low) * n_cells).astype(int))
+        rows, columns = picked
+        inside = [(cells >= 0) & (cells < n) for cells, n in zip(picked, values.shape, strict=True)]
+        shown = values[np.ix_(rows.clip(0, values.shape[0] - 1), columns.clip(0, values.shape[1] - 1))]
+        lowest, highest = self.get_clim()
+        colours = (self.get_cmap()(np.arange(256) / 255) * 255).round().astype(np.uint8)
+        image = colours[((shown - lowest) * (255 / (highest - lowest))).clip(0, 255).astype(np.uint8)]
+        image[~inside[0]] = 0                              # nothing before the first frame and after the last
+        image[:, ~inside[1]] = 0
+        return image, box.x0, box.y0, None
 
 
 class KhzTicks(Locator):
@@ -410,7 +445,10 @@ class ReviewWindow:
         """Spectrogram, its two scrollbars, how to move in it, and the time and frequency under the mouse."""
         self.figure = Figure(figsize=(12, 4.4))
         self.axes = self.figure.add_axes([0.05, 0.11, 0.94, 0.87])     # fixed: recomputing margins made scrolling slow
-        self.image = self.axes.imshow(np.zeros((2, 2)), origin="lower", aspect="auto", interpolation="nearest")
+        self.image = SpectrogramImage(self.axes, origin="lower", interpolation="nearest")
+        self.image.set_data(np.zeros((2, 2)))
+        self.image.set_clip_path(self.axes.patch)
+        self.axes.add_image(self.image)
         self.axes.set_xlabel("time in the audio shown (s)")
         self.axes.set_ylabel("frequency (kHz)")
         self.axes.yaxis.set_major_locator(KhzTicks())
@@ -421,7 +459,11 @@ class ReviewWindow:
         self.drag_span = Rectangle((0, 0), 0, 1, transform=self.axes.get_xaxis_transform(), facecolor="white", alpha=0.3,
                                    visible=False, animated=True)
         self.axes.add_patch(self.drag_span)
-        self._background = None
+        # moving in time changes neither the kHz nor the titles, slow to draw: the rest is drawn alone, over a copy of them
+        self._still, self._background, self._waiting = None, None, None
+        self._view_artists = [self.image, self.axes.xaxis, *self.axes.spines.values()]
+        for artist in self._view_artists:
+            artist.set_animated(True)
         frame = ttk.Frame(self.root, padding=(8, 0))
         frame.pack(fill="both", expand=True)
         self.canvas = FigureCanvasTkAgg(self.figure, master=frame)
@@ -432,7 +474,10 @@ class ReviewWindow:
         self.scrollbar.pack(fill="x", padx=12)
         frame = ttk.Frame(self.root, padding=(12, 2))
         frame.pack(fill="x")
-        ttk.Label(frame, text=HELP).pack(side="left")
+        for purpose, gesture in HELP:
+            ttk.Label(frame, text=f"{purpose}:", font=("TkDefaultFont", 9, "bold")).pack(side="left")
+            ttk.Label(frame, text=gesture, font=("TkDefaultFont", 9)).pack(side="left", padx=(4, 18))
+        ttk.Label(frame, text=HELP_SCROLL, font=("TkDefaultFont", 9)).pack(side="left")
         self.pointer = ttk.Label(frame, font=("TkDefaultFont", 10, "bold"))
         self.pointer.pack(side="right")
         for name, action in (("button_press_event", self._on_press), ("motion_notify_event", self._on_move),
@@ -626,7 +671,7 @@ class ReviewWindow:
             widget.state(state)
         self.species.set("" if self.active is None else self.sounds[self.active][2])
         n_sounds = len(self.sounds)
-        self.sounds_label.configure(text="drag on the spectrogram to select a sound" if not n_sounds
+        self.sounds_label.configure(text="no sound selected" if not n_sounds
                                     else f"{n_sounds} sound{'s' if n_sounds > 1 else ''} selected")
 
     def _say(self, text):
@@ -695,6 +740,8 @@ class ReviewWindow:
                                                        parent=self.root):
             return
         self.player.stop()
+        if self._waiting:
+            self.root.after_cancel(self._waiting)
         remember_choices(replace(self.session.settings, n_fft=int(self.n_fft.get()), overlap=float(self.overlap.get()),
                                  f_max=float(self.f_max.get()) * 1000, db_range=float(self.db_range.get()),
                                  cmap=self.scales[self.scale.get()], sound_delay_ms=self.player.delay_s * 1000), self.choices_path)
@@ -852,7 +899,7 @@ class ReviewWindow:
         width = min(max(width, MIN_VIEW_S), self.length_s)
         start = min(max(start, 0.0), self.length_s - width)
         self.view = (start, start + width)
-        self.draw()
+        self._draw_soon()
 
     def centre(self):
         """Back to the detection, at the first zoom, with all the frequencies."""
@@ -891,7 +938,7 @@ class ReviewWindow:
         width = min(max(width, MIN_VIEW_KHZ), top - bottom)
         low = min(max(low, bottom), top - width)
         self.f_view = None if width >= top - bottom else (low, low + width)
-        self.draw()
+        self._draw_soon()
 
     def zoom_frequency(self, factor, pivot=None):
         """Zoom in frequency.
@@ -935,7 +982,9 @@ class ReviewWindow:
         on_scale = event.x < box.x0 and box.y0 <= event.y <= box.y1
         if not on_scale and event.inaxes is not self.axes:
             return
-        time_s, khz = self.axes.transData.inverted().transform((event.x, event.y))
+        (start, end), (low, high) = self.view, self.f_view or self.f_range      # the image may be a little late on them
+        time_s = start + (event.x - box.x0) / box.width * (end - start)
+        khz = low + (event.y - box.y0) / box.height * (high - low)
         if on_scale or event.modifiers & {"ctrl", "cmd"}:
             self.zoom_frequency(0.8 ** notches, khz)
         elif "shift" in event.modifiers:
@@ -1001,7 +1050,31 @@ class ReviewWindow:
         self.draw()
 
     def draw(self):
-        """Draw the visible part of the spectrogram and everything on it."""
+        """Draw the visible part of the spectrogram and everything around it."""
+        self._place()
+        self.canvas.draw_idle()
+
+    def _draw_soon(self):
+        """The view moved: draw it in a moment, once for all the moves received until then.
+
+        A timer and not draw_idle(), which waits until the fingers stop: nothing moved during the gesture.
+        """
+        if self._waiting is None:
+            self._waiting = self.root.after(5, self._draw_view)
+
+    def _draw_view(self):
+        """Draw the view after a move; the frequency axis only if it changed."""
+        self._waiting = None
+        shown = self.axes.get_ylim()
+        self._place()
+        if self._still is None or self.axes.get_ylim() != shown:
+            self.canvas.draw()
+            return
+        self._draw_over_still()
+        self.canvas.blit(self.figure.bbox)
+
+    def _place(self):
+        """Give the image, the axes, the marks and the scrollbars the values of the view."""
         start, end = self.view
         visible, left, right = visible_part(self.spec, self.rate, int(self.n_fft.get()), self.hop, start, end)
         self.image.set_data(visible)
@@ -1014,7 +1087,6 @@ class ReviewWindow:
         self.f_scrollbar.set((top - high) / (top - bottom), (top - low) / (top - bottom))
         self._draw_marks()
         self.scrollbar.set(start / self.length_s, end / self.length_s)
-        self.canvas.draw_idle()
 
     def _draw_marks(self):
         """Draw the detection, the other BirdNET detections and the selected sounds."""
@@ -1025,7 +1097,8 @@ class ReviewWindow:
         on_top = self.axes.get_xaxis_transform()
         if self.others.get():
             for left, right, name in self.item().source.labels:
-                if abs(left - start) < 0.5 and abs(right - end) < 0.5:
+                same = abs(left - start) < 0.5 and abs(right - end) < 0.5
+                if same or right < self.view[0] or left > self.view[1]:
                     continue
                 self._artists += self.axes.plot([left, right], [0.94, 0.94], transform=on_top, color=self.marks["line"], lw=2)
                 self._artists.append(self.axes.text((left + right) / 2, 0.95, name, transform=on_top, color=self.marks["text"], fontsize=8,
@@ -1038,9 +1111,19 @@ class ReviewWindow:
                 self._artists.append(self.axes.text(max(left, self.view[0]), 0.02, f" {name}", transform=on_top, color="black",
                                                     fontsize=9, va="bottom", clip_on=True,
                                                     bbox={"facecolor": self.marks["sound"], "lw": 0, "pad": 1.5, "alpha": 0.9}))
+        for artist in self._artists:
+            artist.set_animated(True)
 
     def _on_draw(self, _event):
-        """After a full drawing: keep a copy of it, and put the moving parts back on top."""
+        """After a full drawing, which leaves out what moves: keep a copy of it, and draw the rest on top."""
+        self._still = self.canvas.copy_from_bbox(self.figure.bbox)
+        self._draw_over_still()
+
+    def _draw_over_still(self):
+        """Draw the view, keep a copy for the playhead, and put the moving parts on top."""
+        self.canvas.restore_region(self._still)
+        for artist in sorted(self._view_artists + self._artists, key=lambda artist: artist.get_zorder()):
+            self.axes.draw_artist(artist)
         self._background = self.canvas.copy_from_bbox(self.figure.bbox)
         for artist in (self.drag_span, self.playhead):
             self.axes.draw_artist(artist)

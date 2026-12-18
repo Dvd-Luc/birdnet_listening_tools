@@ -9,6 +9,7 @@ import pytest
 import soundfile as sf
 from conftest import HEADER, row, write_rows
 from matplotlib.backend_bases import MouseEvent
+from matplotlib.image import AxesImage
 
 from detections import ReviewError, Session, Settings, read_table
 from windows import COLOUR_SCALES, MARKS_ON_DARK, MARKS_ON_GREEN, MARKS_ON_LIGHT, ReviewWindow, StartWindow, remembered_choices
@@ -88,6 +89,7 @@ def wheel(window, step, *modifiers, at=(0.5, 0.5)):
     window.canvas.draw()
     x, y = window.axes.transAxes.transform(at)
     MouseEvent("scroll_event", window.canvas, x, y, step=step, modifiers=modifiers)._process()
+    window._draw_view()                                   # what the timer does a few milliseconds later
 
 
 def test_wheel(opened):
@@ -105,6 +107,35 @@ def test_wheel(opened):
     assert opened.axes.get_ylim() == pytest.approx((low, high))
     wheel(opened, -1, at=(-0.03, 0.5))
     assert opened.f_view is None and opened.view == view
+
+
+def test_moves_are_drawn_together_and_like_a_full_drawing(opened):
+    """Many moves give one drawing, and it is the same image as when everything is drawn again."""
+    drag(opened, 28.2, 30.0)
+    opened.canvas.draw()
+    drawings = []
+    opened._place, place = lambda: (drawings.append(1), place()), opened._place
+    for _ in range(20):
+        opened.pan(0.01)
+    assert drawings == [] and opened._waiting
+    opened._draw_view()
+    quick = np.asarray(opened.canvas.buffer_rgba()).copy()
+    assert drawings == [1]
+    opened.canvas.draw()
+    assert np.array_equal(quick, np.asarray(opened.canvas.buffer_rgba()))
+
+
+def test_image_like_matplotlib(opened):
+    """The fast image has the colours of matplotlib's own, also beyond the first frame; only edges of cells may differ."""
+    opened.view, opened.f_view = (0.0, 4.0), (0.5, 2.5)
+    opened._place()
+    fast = opened.image.make_image(opened.canvas.get_renderer())[0]
+    own, left, _, _ = AxesImage.make_image(opened.image, opened.canvas.get_renderer())
+    n_blank = round(left - opened.axes.bbox.x0)
+    assert n_blank > 0 and not fast[:, :n_blank - 1].any() and fast[:, n_blank + 1:, 3].all()
+    fast = fast[:own.shape[0], n_blank:n_blank + own.shape[1]]
+    own = own[:fast.shape[0], :fast.shape[1]]
+    assert (np.abs(fast.astype(int) - own).max(axis=2) <= 4).mean() > 0.9
 
 
 def test_trackpad_is_not_faster_than_a_wheel(opened):
