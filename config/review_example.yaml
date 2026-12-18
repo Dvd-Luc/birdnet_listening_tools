@@ -18,8 +18,9 @@ context_s: 28                             # seconds on each side when a whole re
 
 # spectrogram, all adjustable in the window
 view_seconds: 10
-n_fft: 1024                               # 256, 512, 1024, 2048 or 4096
+n_fft: 1024                               # 256, 512, 1024, 2048, 4096 or 8192
 overlap: 75                               # %: 50, 75 or 87.5
 f_max: 0                                  # Hz; 0 = all
 db_range: 70
 cmap: magma                               # colours: magma, inferno, viridis, cividis, gray, gray_r (grey on white), ...
+sound_delay_ms: 0                         # larger if the moving bar is ahead of the sound (Bluetooth headphones)

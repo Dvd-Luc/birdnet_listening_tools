@@ -1,6 +1,7 @@
 """The two windows of review_detections.py: StartWindow (what to review) and ReviewWindow (the review)."""
 import contextlib
 import json
+import sys
 import tkinter as tk
 from dataclasses import asdict, fields, replace
 from pathlib import Path
@@ -12,13 +13,14 @@ import soundfile as sf
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
+from matplotlib.ticker import Locator
 
 from common import Player, compute_spectrogram, visible_part
 from detections import REQUIRED, ReviewError, Session, Settings, find_columns, read_table
 
 CHOICES_PATH = Path.home() / ".birdnet_listening_tools.json"      # last choices, on this computer only
 REMEMBERED = ("csv", "audio_dir", "out_dir", "recordings_dir", "reviewer", "show_score", "columns", "n_fft", "overlap",
-              "f_max", "db_range", "cmap")
+              "f_max", "db_range", "cmap", "sound_delay_ms")
 COLOUR_SCALES = {"magma": "magma", "inferno": "inferno", "viridis": "viridis", "cividis": "cividis",
                  "grey": "gray", "grey on white": "gray_r"}           # name shown -> matplotlib colour map
 # marks drawn on the spectrogram, for dark and for light backgrounds
@@ -26,13 +28,69 @@ MARKS_ON_DARK = {"detection": "cyan", "line": "0.75", "text": "0.85", "sound": "
 MARKS_ON_GREEN = {**MARKS_ON_DARK, "sound": "#ff9ad0"}              # green marks would vanish on these two
 GREEN_SCALES = ("viridis", "cividis")
 MARKS_ON_LIGHT = {"detection": "#0057b8", "line": "0.45", "text": "0.2", "sound": "#1d9a55", "moving": "#c4161c"}
-FFT_SIZES = (256, 512, 1024, 2048, 4096)
+FFT_SIZES = (256, 512, 1024, 2048, 4096, 8192)
 OVERLAPS = (50, 75, 87.5)
 MIN_VIEW_S = 0.25                  # narrowest view
+MIN_VIEW_KHZ = 0.2                 # the same, in frequency
 MIN_SOUND_S = 0.05                 # shorter drags are taken as clicks
 EDGE_PX = 6                        # a drag starting this close to the edge of the active sound moves the edge
 COLOURS = {"yes": "#1a7f4b", "no": "#b3382c", "uncertain": "#8a6d00"}
 TITLE = "BirdNET detections: review"
+HELP = ("Wheel or two fingers: zoom in time   |   + Shift: move left / right   |   + Ctrl: zoom in frequency   |   "
+        "Click and drag: select a sound")
+
+
+class KhzTicks(Locator):
+    """Ticks of the frequency axis: a label every 0.5 kHz, closer when zoomed in, further apart only when they do not fit.
+
+    Attributes:
+        small (bool): True for the small ticks between the labels.
+    """
+
+    LABEL_PX = 13                  # height a label needs
+
+    def __init__(self, small=False):
+        """Choose which ticks.
+
+        Args:
+            small (bool): True for the small ticks.
+        """
+        self.small = small
+
+    def steps(self):
+        """Steps for the range and the height shown.
+
+        Returns:
+            tuple[float, float]: kHz between two labels, between two small ticks.
+        """
+        low, high = sorted(self.axis.get_view_interval())
+        n_fit = max(1, self.axis.axes.bbox.height / self.LABEL_PX)
+        pairs = [(0.5, 0.1), (1, 0.5), (2, 0.5), (5, 1), (10, 5)]
+        if high - low < 2.5:
+            pairs = [(0.02, 0.01), (0.05, 0.01), (0.1, 0.05), *pairs]
+        label, small = next((pair for pair in pairs if (high - low) / pair[0] <= n_fit), pairs[-1])
+        return label, small if (high - low) / small <= 4 * n_fit else label
+
+    def __call__(self):
+        """Where the ticks are.
+
+        Returns:
+            numpy.ndarray: kHz.
+        """
+        return self.tick_values(*sorted(self.axis.get_view_interval()))
+
+    def tick_values(self, vmin, vmax):
+        """Ticks of a range.
+
+        Args:
+            vmin (float): Lowest frequency, kHz.
+            vmax (float): Highest frequency, kHz.
+
+        Returns:
+            numpy.ndarray: kHz.
+        """
+        step = self.steps()[self.small]
+        return np.arange(np.ceil(vmin / step - 1e-6), np.floor(vmax / step + 1e-6) + 1) * step
 
 
 def remembered_choices(path=None):
@@ -291,6 +349,7 @@ class ReviewWindow:
         review (str): Its answer ("" = none yet).
         audio (numpy.ndarray): Mono samples of the stretch.
         view (tuple[float, float]): Visible time range, seconds.
+        f_view (tuple[float, float] | None): Visible frequencies, kHz (None: all).
     """
 
     def __init__(self, root, session, limit=None, choices_path=None):
@@ -308,11 +367,14 @@ class ReviewWindow:
         self.items = [item for item in session.detections if item.row_number in todo or session.answer_of(item)["review"]]
         if not self.items:
             raise ReviewError("nothing to review")
-        self.player, self.active, self.sounds, self._drag, self._artists = Player(), None, [], None, []
+        self.player = Player(settings.sound_delay_ms / 1000)
+        self.active, self.sounds, self._drag, self._artists, self.f_view = None, [], None, [], None
         self.species_names = list(session.species_counts())
         self.n_fft, self.overlap = tk.StringVar(root, settings.n_fft), tk.StringVar(root, f"{settings.overlap:g}")
         self.db_range, self.f_max = tk.DoubleVar(root, settings.db_range), tk.StringVar(root)
         self.others = tk.BooleanVar(root, True)
+        self.sound_delay = tk.StringVar(root, f"{settings.sound_delay_ms:g}")
+        self.sound_delay.trace_add("write", lambda *_: self._set_delay())
         if settings.cmap not in matplotlib.colormaps:
             raise ReviewError(f"cmap: no colour scale '{settings.cmap}'")
         self.scales = dict(COLOUR_SCALES)
@@ -345,25 +407,37 @@ class ReviewWindow:
         self.details.pack(fill="x")
 
     def _build_spectrogram(self):
-        """Spectrogram and its scrollbar."""
-        self.figure = Figure(figsize=(12, 4.6))
+        """Spectrogram, its two scrollbars, how to move in it, and the time and frequency under the mouse."""
+        self.figure = Figure(figsize=(12, 4.4))
         self.axes = self.figure.add_axes([0.05, 0.11, 0.94, 0.87])     # fixed: recomputing margins made scrolling slow
         self.image = self.axes.imshow(np.zeros((2, 2)), origin="lower", aspect="auto", interpolation="nearest")
         self.axes.set_xlabel("time in the audio shown (s)")
         self.axes.set_ylabel("frequency (kHz)")
+        self.axes.yaxis.set_major_locator(KhzTicks())
+        self.axes.yaxis.set_minor_locator(KhzTicks(small=True))
+        self.axes.tick_params(axis="y", labelsize=8)
         # the playhead and the span being dragged move all the time: drawn alone, over a copy of the rest
         self.playhead = self.axes.axvline(0, color="white", lw=1.4, visible=False, animated=True)
         self.drag_span = Rectangle((0, 0), 0, 1, transform=self.axes.get_xaxis_transform(), facecolor="white", alpha=0.3,
                                    visible=False, animated=True)
         self.axes.add_patch(self.drag_span)
         self._background = None
-        self.canvas = FigureCanvasTkAgg(self.figure, master=self.root)
-        self.canvas.get_tk_widget().pack(fill="both", expand=True, padx=8)
+        frame = ttk.Frame(self.root, padding=(8, 0))
+        frame.pack(fill="both", expand=True)
+        self.canvas = FigureCanvasTkAgg(self.figure, master=frame)
+        self.f_scrollbar = ttk.Scrollbar(frame, orient="vertical", command=self._on_f_scrollbar)
+        self.f_scrollbar.pack(side="right", fill="y")
+        self.canvas.get_tk_widget().pack(side="left", fill="both", expand=True)
         self.scrollbar = ttk.Scrollbar(self.root, orient="horizontal", command=self._on_scrollbar)
         self.scrollbar.pack(fill="x", padx=12)
+        frame = ttk.Frame(self.root, padding=(12, 2))
+        frame.pack(fill="x")
+        ttk.Label(frame, text=HELP).pack(side="left")
+        self.pointer = ttk.Label(frame, font=("TkDefaultFont", 10, "bold"))
+        self.pointer.pack(side="right")
         for name, action in (("button_press_event", self._on_press), ("motion_notify_event", self._on_move),
                              ("button_release_event", self._on_release), ("scroll_event", self._on_wheel),
-                             ("draw_event", self._on_draw)):
+                             ("axes_leave_event", self._on_leave), ("draw_event", self._on_draw)):
             self.canvas.mpl_connect(name, action)
 
     def _build_settings(self):
@@ -377,11 +451,15 @@ class ReviewWindow:
         self.resolution = ttk.Label(frame, width=15)
         self.resolution.pack(side="left", padx=6)
         ttk.Label(frame, text="up to (kHz)").pack(side="left")
-        self.f_max_box = self._choice(frame, self.f_max, (), 6, self.compute)
+        self.f_max_box = self._choice(frame, self.f_max, (), 6, self._all_frequencies)
         ttk.Label(frame, text="colours").pack(side="left", padx=(8, 0))
         self._choice(frame, self.scale, self.scales, 13, self.recolour)
         ttk.Label(frame, text="contrast").pack(side="left", padx=(8, 0))
         ttk.Scale(frame, from_=100, to=25, variable=self.db_range, length=90, command=lambda _value: self.draw()).pack(side="left")
+        ttk.Label(frame, text="bar delay (ms)").pack(side="left", padx=(8, 0))
+        box = ttk.Spinbox(frame, textvariable=self.sound_delay, from_=0, to=1000, increment=20, width=5)
+        box.bind("<Return>", lambda _event: self.canvas.get_tk_widget().focus_set())
+        box.pack(side="left", padx=2)
         ttk.Button(frame, text="Whole clip", command=lambda: self.set_view(0, self.length_s)).pack(side="right")
         ttk.Button(frame, text="Back to the detection", command=self.centre).pack(side="right", padx=4)
 
@@ -452,8 +530,9 @@ class ReviewWindow:
         actions = {"y": lambda: self.answer("yes"), "n": lambda: self.answer("no"), "u": lambda: self.answer("uncertain"),
                    "<space>": self.play_best, "v": self.play_view, "<Delete>": self.delete_sound,
                    "<BackSpace>": self.delete_sound, "<Left>": lambda: self.pan(-0.25), "<Right>": lambda: self.pan(0.25),
-                   "<Up>": lambda: self.zoom(0.7), "<Down>": lambda: self.zoom(1 / 0.7), "b": lambda: self.move(-1),
-                   "<Prior>": lambda: self.move(-1), "<Next>": lambda: self.move(1)}
+                   "<Up>": lambda: self.zoom(0.7), "<Down>": lambda: self.zoom(1 / 0.7),
+                   "<Control-Up>": lambda: self.zoom_frequency(0.7), "<Control-Down>": lambda: self.zoom_frequency(1 / 0.7),
+                   "b": lambda: self.move(-1), "<Prior>": lambda: self.move(-1), "<Next>": lambda: self.move(1)}
         actions |= {key.upper(): action for key, action in actions.items() if len(key) == 1}      # Caps Lock
         for key, action in actions.items():
             self.root.bind(key, lambda event, action=action: self._on_key(event, action))
@@ -618,7 +697,7 @@ class ReviewWindow:
         self.player.stop()
         remember_choices(replace(self.session.settings, n_fft=int(self.n_fft.get()), overlap=float(self.overlap.get()),
                                  f_max=float(self.f_max.get()) * 1000, db_range=float(self.db_range.get()),
-                                 cmap=self.scales[self.scale.get()]), self.choices_path)
+                                 cmap=self.scales[self.scale.get()], sound_delay_ms=self.player.delay_s * 1000), self.choices_path)
         self.root.destroy()
 
     # ---- selected sounds
@@ -673,16 +752,22 @@ class ReviewWindow:
             self._drag = (end if edge == 0 else start, event.xdata, self.active)
 
     def _on_move(self, event):
-        """Drag: show the span being drawn.
+        """Say the time and frequency under the mouse; during a drag, show the span being drawn.
 
         Args:
             event (matplotlib.backend_bases.MouseEvent): The mouse.
         """
+        if event.inaxes is self.axes:
+            self.pointer.configure(text=f"{event.xdata:.2f} s     {event.ydata * 1000:.0f} Hz")
         if self._drag is None or event.xdata is None or event.inaxes is not self.axes:
             return
         self._drag = (self._drag[0], min(max(event.xdata, 0.0), self.length_s), self._drag[2])
         self.drag_span.set(x=min(self._drag[:2]), width=abs(self._drag[1] - self._drag[0]), visible=True)
         self._draw_moving()
+
+    def _on_leave(self, _event):
+        """The mouse left the spectrogram."""
+        self.pointer.configure(text="")
 
     def _on_release(self, event):
         """End of a drag: keep the sound; a simple click chooses the sound under the mouse.
@@ -731,8 +816,13 @@ class ReviewWindow:
         self.playhead.set_visible(position is not None)
         if position is not None:
             self.playhead.set_xdata([position, position])
-            self.root.after(40, self._follow)
+            self.root.after(30, self._follow)
         self._draw_moving()
+
+    def _set_delay(self):
+        """Use the delay typed in the box (kept as it was while the text is no number)."""
+        with contextlib.suppress(ValueError):
+            self.player.delay_s = min(max(float(self.sound_delay.get()), 0.0), 2000.0) / 1000
 
     def play_detection(self):
         """Play the detection."""
@@ -765,8 +855,8 @@ class ReviewWindow:
         self.draw()
 
     def centre(self):
-        """Back to the detection, at the first zoom."""
-        self.view = self._centred()
+        """Back to the detection, at the first zoom, with all the frequencies."""
+        self.view, self.f_view = self._centred(), None
         self.draw()
 
     def zoom(self, factor, pivot=None):
@@ -790,14 +880,84 @@ class ReviewWindow:
         start, end = self.view
         self.set_view(start + share * (end - start), end - start)
 
+    def set_f_view(self, low, width):
+        """Show a range of frequencies, kept inside those computed.
+
+        Args:
+            low (float): Lowest frequency, kHz.
+            width (float): Width, kHz.
+        """
+        bottom, top = self.f_range
+        width = min(max(width, MIN_VIEW_KHZ), top - bottom)
+        low = min(max(low, bottom), top - width)
+        self.f_view = None if width >= top - bottom else (low, low + width)
+        self.draw()
+
+    def zoom_frequency(self, factor, pivot=None):
+        """Zoom in frequency.
+
+        Args:
+            factor (float): New width / old width.
+            pivot (float | None): Frequency that stays in place, kHz (None: the middle).
+        """
+        low, high = self.f_view or self.f_range
+        pivot = (low + high) / 2 if pivot is None else pivot
+        width = min(max((high - low) * factor, MIN_VIEW_KHZ), self.f_range[1] - self.f_range[0])
+        self.set_f_view(pivot - (pivot - low) / (high - low) * width, width)
+
+    def _all_frequencies(self):
+        """Another highest frequency was chosen: compute it and show everything up to it."""
+        self.f_view = None
+        self.compute()
+
+    @staticmethod
+    def _notches(event):
+        """How far the wheel turned; a trackpad sends many small moves, each worth a fraction of a notch.
+
+        Args:
+            event (matplotlib.backend_bases.MouseEvent): The wheel.
+
+        Returns:
+            float: Notches, positive upwards.
+        """
+        small_units = sys.platform == "darwin" and tk.TkVersion < 8.7       # there 1 per move, elsewhere 120 per notch
+        return min(max(event.step * (36 if small_units else 1), -3.0), 3.0)
+
     def _on_wheel(self, event):
-        """Mouse wheel: zoom around the mouse.
+        """Wheel or two fingers: zoom in time around the mouse; with Shift, move; with Ctrl or over the kHz, zoom in frequency.
+
+        Moving two fingers sideways arrives as Shift + wheel on Windows and Mac (Tk does not receive it on Linux).
 
         Args:
             event (matplotlib.backend_bases.MouseEvent): The wheel.
         """
-        if event.inaxes is self.axes:
-            self.zoom(0.8 if event.button == "up" else 1.25, event.xdata)
+        box, notches = self.axes.bbox, self._notches(event)
+        on_scale = event.x < box.x0 and box.y0 <= event.y <= box.y1
+        if not on_scale and event.inaxes is not self.axes:
+            return
+        time_s, khz = self.axes.transData.inverted().transform((event.x, event.y))
+        if on_scale or event.modifiers & {"ctrl", "cmd"}:
+            self.zoom_frequency(0.8 ** notches, khz)
+        elif "shift" in event.modifiers:
+            self.pan(-0.1 * notches)
+        else:
+            self.zoom(0.8 ** notches, time_s)
+
+    def _on_f_scrollbar(self, action, amount, unit=None):
+        """Frequency scrollbar moved (its top is the highest frequency).
+
+        Args:
+            action (str): "moveto" or "scroll".
+            amount (str): Position (0-1) or steps.
+            unit (str | None): "units" or "pages".
+        """
+        low, high = self.f_view or self.f_range
+        bottom, top = self.f_range
+        if action == "moveto":
+            high_wanted = top - float(amount) * (top - bottom)
+        else:
+            high_wanted = high - int(amount) * (0.1 if unit == "units" else 0.9) * (high - low)
+        self.set_f_view(high_wanted - (high - low), high - low)
 
     def _on_scrollbar(self, action, amount, unit=None):
         """Scrollbar moved.
@@ -819,7 +979,9 @@ class ReviewWindow:
         n_fft = int(self.n_fft.get())
         self.hop = max(1, round(n_fft * (1 - float(self.overlap.get()) / 100)))
         self.spec, low, high = compute_spectrogram(self.audio, self.rate, n_fft, self.hop, 0.0, float(self.f_max.get()) * 1000)
-        self.f_range = (low / 1000, high / 1000)
+        half_bin = self.rate / n_fft / 2000                 # a bin is drawn around its frequency, not above it
+        self.f_edges = (low / 1000 - half_bin, high / 1000 - half_bin)
+        self.f_range = (low / 1000, high / 1000 - half_bin)
         self.top_db = float(np.percentile(self.spec[:, ::max(1, self.spec.shape[1] // 2000)], 99.5))
         self.resolution.configure(text=f"{self.rate / n_fft:.0f} Hz × {1000 * n_fft / self.rate:.0f} ms")
         self.draw()
@@ -843,10 +1005,13 @@ class ReviewWindow:
         start, end = self.view
         visible, left, right = visible_part(self.spec, self.rate, int(self.n_fft.get()), self.hop, start, end)
         self.image.set_data(visible)
-        self.image.set_extent([left, right, *self.f_range])
+        self.image.set_extent([left, right, *self.f_edges])
         self.image.set_clim(self.top_db - float(self.db_range.get()), self.top_db)
         self.axes.set_xlim(start, end)
-        self.axes.set_ylim(*self.f_range)
+        low, high = self.f_view or self.f_range
+        self.axes.set_ylim(low, high)
+        bottom, top = self.f_range
+        self.f_scrollbar.set((top - high) / (top - bottom), (top - low) / (top - bottom))
         self._draw_marks()
         self.scrollbar.set(start / self.length_s, end / self.length_s)
         self.canvas.draw_idle()

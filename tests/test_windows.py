@@ -4,9 +4,11 @@ import tkinter as tk
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 import soundfile as sf
 from conftest import HEADER, row, write_rows
+from matplotlib.backend_bases import MouseEvent
 
 from detections import ReviewError, Session, Settings, read_table
 from windows import COLOUR_SCALES, MARKS_ON_DARK, MARKS_ON_GREEN, MARKS_ON_LIGHT, ReviewWindow, StartWindow, remembered_choices
@@ -55,7 +57,7 @@ def drag(window, start, end):
         end (float): Where it is released, s.
     """
     def mouse(x_s):
-        return types.SimpleNamespace(button=1, inaxes=window.axes, xdata=x_s, x=window.axes.transData.transform((x_s, 0))[0])
+        return types.SimpleNamespace(button=1, inaxes=window.axes, xdata=x_s, ydata=1.0, x=window.axes.transData.transform((x_s, 0))[0])
     window._on_press(mouse(start))
     window._on_move(mouse(end))
     window._on_release(mouse(end))
@@ -72,6 +74,102 @@ def test_view(opened):
     assert opened.view == (0.0, 59.0)
     opened.centre()
     assert opened.view == pytest.approx((24.5, 34.5))
+
+
+def wheel(window, step, *modifiers, at=(0.5, 0.5)):
+    """Turn the wheel over the spectrogram.
+
+    Args:
+        window (ReviewWindow): The window.
+        step (float): Notches (a fraction for a trackpad).
+        *modifiers (str): Keys held down.
+        at (tuple[float, float]): Where, in shares of the spectrogram.
+    """
+    window.canvas.draw()
+    x, y = window.axes.transAxes.transform(at)
+    MouseEvent("scroll_event", window.canvas, x, y, step=step, modifiers=modifiers)._process()
+
+
+def test_wheel(opened):
+    """Wheel: time; Shift: move; Ctrl, or over the kHz: frequency. The point under the mouse stays in place."""
+    wheel(opened, 1, at=(0.2, 0.5))
+    start, end = opened.view
+    assert end - start == pytest.approx(8) and start + 0.2 * 8 == pytest.approx(26.5, abs=0.01) and opened.f_view is None
+    wheel(opened, 1, "shift")
+    assert opened.view == pytest.approx((start - 0.8, end - 0.8)) and opened.f_view is None
+    view, top = opened.view, opened.f_range[1]
+    wheel(opened, 1, "ctrl", at=(0.5, 0.25))
+    low, high = opened.f_view
+    assert opened.view == view
+    assert high - low == pytest.approx(0.8 * top) and low + 0.25 * (high - low) == pytest.approx(0.25 * top, abs=0.01)
+    assert opened.axes.get_ylim() == pytest.approx((low, high))
+    wheel(opened, -1, at=(-0.03, 0.5))
+    assert opened.f_view is None and opened.view == view
+
+
+def test_trackpad_is_not_faster_than_a_wheel(opened):
+    """Ten tenths of a notch zoom as much as one notch."""
+    for _ in range(10):
+        wheel(opened, 0.1)
+    assert opened.view[1] - opened.view[0] == pytest.approx(8)
+
+
+def test_frequency_view(opened):
+    """The frequency view stays inside the spectrogram, follows its scrollbar, and goes back to everything."""
+    top = opened.f_range[1]
+    for _ in range(30):
+        opened.zoom_frequency(0.7)
+    assert opened.f_view[1] - opened.f_view[0] == pytest.approx(0.2)
+    opened._on_f_scrollbar("moveto", "0")
+    assert opened.f_view == pytest.approx((top - 0.2, top))
+    opened._on_f_scrollbar("moveto", "1")
+    assert opened.f_view == pytest.approx((0, 0.2))
+    opened.move(1)
+    assert opened.f_view == pytest.approx((0, 0.2))        # kept from one detection to the next
+    opened.centre()
+    assert opened.f_view is None and opened.axes.get_ylim() == pytest.approx((0, top))
+
+
+def test_frequency_scale(opened):
+    """A label every 0.5 kHz up to 12 kHz; closer when zoomed in; in a low window, further apart but still ticks at 0.5."""
+    def steps(high, height=4.4):
+        opened.figure.set_size_inches(12, height)
+        opened.axes.set_ylim(0, high)
+        axis = opened.axes.yaxis
+        return [round(float(np.diff(ticks())[0]), 6) for ticks in (axis.get_major_locator(), axis.get_minor_locator())]
+    assert [steps(high)[0] for high in (12, 4, 3)] == [0.5, 0.5, 0.5]
+    assert steps(2)[0] == 0.1 and steps(0.2)[0] == 0.02
+    assert steps(24) == [1, 0.5] and steps(12, 2.5) == [1, 0.5]
+    opened.axes.set_ylim(0, 12)
+    assert opened.axes.yaxis.get_majorticklocs()[0] == 0
+
+
+def test_a_tone_is_drawn_at_its_frequency(opened):
+    """The brightest line of a 1 kHz tone is centred on 1 kHz, whatever the FFT window."""
+    opened.audio = np.sin(2 * np.pi * 1000 * np.arange(len(opened.audio)) / opened.rate).astype(np.float32)
+    for n_fft in (256, 1024, 8192):
+        opened.n_fft.set(n_fft)
+        opened.compute()
+        image, (_, _, low, high) = opened.image.get_array(), opened.image.get_extent()
+        line = image.mean(axis=1).argmax()
+        assert low + (line + 0.5) * (high - low) / image.shape[0] == pytest.approx(1.0, abs=1e-6)
+
+
+def test_values_under_the_mouse(opened):
+    """The time and the frequency under the mouse are written, and disappear outside."""
+    opened._on_move(types.SimpleNamespace(inaxes=opened.axes, xdata=28.254, ydata=1.2344))
+    assert opened.pointer.cget("text").split() == ["28.25", "s", "1234", "Hz"]
+    opened._on_leave(None)
+    assert opened.pointer.cget("text") == ""
+
+
+def test_bar_delay(opened, tmp_path):
+    """The delay of the bar is used at once and remembered; a text that is no number changes nothing."""
+    opened.sound_delay.set("150")
+    opened.sound_delay.set("15x")
+    assert opened.player.delay_s == 0.15
+    opened.close()
+    assert remembered_choices(tmp_path / "choices.json")["sound_delay_ms"] == 150
 
 
 def test_fft_settings(opened):

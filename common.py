@@ -88,11 +88,24 @@ def read_labels(path):
 
 
 class Player:
-    """Plays one stretch of sound at a time through the computer's default output."""
+    """Plays one stretch of sound at a time through the computer's default output.
 
-    def __init__(self):
-        """Nothing is playing; the sound library is only loaded on the first play()."""
-        self.start_s, self.length_s, self.started = 0.0, 0.0, None
+    The position follows the sound card, not the moment play() was called: between the two, the sound
+    waits in buffers, from a few hundredths of a second to several tenths depending on the computer.
+
+    Attributes:
+        delay_s (float): Extra delay of the position, for what the sound card does not report (Bluetooth).
+    """
+
+    def __init__(self, delay_s=0.0):
+        """Nothing is playing; the sound library is only loaded on the first play().
+
+        Args:
+            delay_s (float): Extra delay of the position, seconds.
+        """
+        self.delay_s, self.start_s, self.length_s = delay_s, 0.0, 0.0
+        self._stream, self._playing = None, False
+        self._heard_from = None                          # clock time at which the first sample is heard
 
     def play(self, audio, sample_rate, start_s, end_s):
         """Play audio[start_s:end_s], at a comfortable level whatever the recording's.
@@ -107,36 +120,68 @@ class Player:
             Exception: If there is no sound device (the caller shows the message).
         """
         import sounddevice
-        segment = audio[int(start_s * sample_rate):int(end_s * sample_rate)].copy()
+        self.stop()
+        segment = audio[int(start_s * sample_rate):int(end_s * sample_rate)].astype(np.float32)
         if not len(segment):
             return
         if np.abs(segment).max() > 0:
             segment *= 0.8 / np.abs(segment).max()
-        sounddevice.stop()
+        self.start_s, self.length_s = start_s, len(segment) / sample_rate
         try:
-            sounddevice.play(segment, sample_rate)
+            self._start(sounddevice, segment, sample_rate)
         except sounddevice.PortAudioError:               # device without this sample rate: 48 kHz works everywhere
+            self.stop()
             times = np.arange(0, len(segment), sample_rate / 48000)
-            sounddevice.play(np.interp(times, np.arange(len(segment)), segment).astype(np.float32), 48000)
-        self.start_s, self.length_s, self.started = start_s, len(segment) / sample_rate, time.time()
+            self._start(sounddevice, np.interp(times, np.arange(len(segment)), segment).astype(np.float32), 48000)
+        self._playing = True
+
+    def _start(self, sounddevice, segment, rate):
+        """Open the sound device and start.
+
+        Args:
+            sounddevice (module): The sound library.
+            segment (numpy.ndarray): Mono samples to play.
+            rate (int): Their sample rate.
+        """
+        self._heard_from, sent = None, 0
+
+        def fill(out, frames, times, _status):
+            """Give the sound card its next samples, and note when they will be heard."""
+            nonlocal sent
+            wait = times.outputBufferDacTime - times.currentTime
+            if not 0 < wait < 2:                         # some sound systems do not say
+                wait = stream.latency
+            heard_from = time.perf_counter() + wait - sent / rate
+            if self._heard_from is None or abs(heard_from - self._heard_from) > 0.02:    # smaller changes are noise
+                self._heard_from = heard_from
+            part = segment[sent:sent + frames]
+            out[:len(part), 0] = part
+            out[len(part):] = 0
+            sent += frames
+            if sent > len(segment) + rate / 2:           # silence at the end: the last samples are never cut
+                raise sounddevice.CallbackStop
+
+        stream = self._stream = sounddevice.OutputStream(samplerate=rate, channels=1, dtype="float32", callback=fill)
+        stream.start()
 
     def position(self):
-        """Where the playhead is.
+        """What is being heard now.
 
         Returns:
             float | None: Seconds, or None when nothing is playing.
         """
-        if self.started is None:
+        if not self._playing:
             return None
-        elapsed = time.time() - self.started
+        elapsed = 0.0 if self._heard_from is None else max(0.0, time.perf_counter() - self._heard_from - self.delay_s)
         if elapsed >= self.length_s:
-            self.started = None
+            self._playing = False
             return None
         return self.start_s + elapsed
 
     def stop(self):
         """Stop the sound."""
-        if self.started is not None:
-            import sounddevice
-            sounddevice.stop()
-        self.started = None
+        self._playing = False
+        if self._stream is not None:
+            self._stream.abort()
+            self._stream.close()
+            self._stream = None

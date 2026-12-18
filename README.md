@@ -94,12 +94,17 @@ La détection est entre les deux lignes bleues, au centre d'une vue de 10 second
 |---|---|
 | Répondre | Boutons **Yes / No / Uncertain**, ou touches **y**, **n**, **u**. La détection suivante s'ouvre |
 | Écouter | **Espace** : la détection (ou le son sélectionné) ; **v** : la partie visible |
-| Zoomer, se déplacer | Molette ; barre de défilement ou flèches |
+| Zoomer dans le temps | Molette, ou deux doigts de haut en bas sur le pavé tactile ; flèches **haut** / **bas** |
+| Se déplacer dans le temps | **Maj** + le même geste ; flèches **gauche** / **droite**, ou barre sous le spectrogramme |
+| Zoomer en fréquence | **Ctrl** + le même geste, ou le même geste sur les chiffres des kHz ; **Ctrl** + flèches **haut** / **bas**. La barre à droite monte et descend |
+| Tout retrouver | **Back to the detection** : la vue du départ |
+| Lire un temps, une fréquence | Passer la souris sur le spectrogramme : les valeurs s'affichent dessous, à droite |
 | Changer la résolution | **FFT window** : grande = fréquences plus fines, petite = temps plus fin. La résolution obtenue est affichée à côté |
 | Changer les couleurs | **colours** : six échelles, dont deux en gris (« grey on white » = gris sur fond blanc) ; **contrast** règle le contraste |
 | Sélectionner un son | Glisser sur le spectrogramme, autant de fois que nécessaire |
 | Corriger une sélection | Cliquer dessus, puis glisser un bord, changer l'espèce, ou **Suppr** |
 | Nommer un son | Il prend l'espèce de BirdNET ; changez-la dans la liste si c'est un autre oiseau. Après un **No**, l'outil vous le rappelle |
+| Accorder la barre et le son | Si la barre est en avance (casque Bluetooth), augmenter **bar delay (ms)**, par exemple 200 |
 | Commenter | Écrire dans **Comment**, puis **Entrée** pour retrouver les raccourcis |
 | Revenir en arrière | **Previous** ou **b** ; la réponse peut être changée |
 

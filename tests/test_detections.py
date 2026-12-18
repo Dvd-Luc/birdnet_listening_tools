@@ -101,6 +101,34 @@ def test_sounds_cut_at_the_right_place(project):
         ("60.250", "2026-04-01 21:01:00", "Water Rail", "1", "siteA")
 
 
+def test_sound_cut_from_an_mp3(tmp_path):
+    """WAV files cannot hold MP3 sound: the cut is written in 16 bits."""
+    recording = ROOT / "examples" / "audio" / "XC465999-bekass0508.mp3"
+    table = write_rows(tmp_path / "t.csv", [row(3, name=recording.stem)])
+    session = Session(Settings(csv=str(table), audio_dir=str(recording.parent), out_dir=str(tmp_path / "out")))
+    session.save(session.detections[0], "yes", "", [(3.5, 4.5, "Common Snipe")])
+    path = session.library_dir / session.selections.rows[0]["sound_file"]
+    rate = sf.info(recording).samplerate
+    expected, _ = sf.read(recording, start=round(3.5 * rate), frames=rate)
+    audio, cut_rate = sf.read(path)
+    assert (sf.info(path).subtype, cut_rate, audio.shape) == ("PCM_16", rate, expected.shape)
+    assert np.abs(expected).max() > 0.01 and np.abs(audio - expected).max() <= 1 / 2**15
+
+
+@pytest.mark.parametrize("subtype", ["FLOAT", "DOUBLE"])
+def test_sound_cut_from_a_float_recording(tmp_path, subtype):
+    """Recordings in floating point are cut unchanged (read as integers, they would be silent)."""
+    (tmp_path / "audio").mkdir()
+    sound = np.sin(np.arange(20 * RATE) / 10) / 2
+    sf.write(tmp_path / "audio" / "marsh.wav", sound, RATE, subtype=subtype)
+    table = write_rows(tmp_path / "t.csv", [row(10, name="marsh")])
+    session = Session(Settings(csv=str(table), audio_dir=str(tmp_path / "audio"), out_dir=str(tmp_path / "out")))
+    session.save(session.detections[0], "yes", "", [(10.5, 12.0, "Water Rail")])
+    path = session.library_dir / session.selections.rows[0]["sound_file"]
+    expected, _ = sf.read(tmp_path / "audio" / "marsh.wav", start=round(10.5 * RATE), frames=round(1.5 * RATE))
+    assert sf.info(path).subtype == subtype and np.array_equal(sf.read(path)[0], expected)
+
+
 def test_removed_sound_deletes_its_file_only(project):
     """Removing or moving a sound deletes its file, and no other one."""
     session = Session(Settings(**project))

@@ -34,6 +34,8 @@ REQUIRED = ("recording", "start", "end", "species")
 # <recorder number>_<date>_<time>, then "_<second where the clip starts>" for a clip cut from a recording
 NAME_PATTERN = r"(?P<recorder>\d+)_(?P<date>\d{8})_(?P<time>\d{6})(?:_(?P<clip>-?\d+))?"
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
+FLOAT_ENCODINGS = ("FLOAT", "DOUBLE")
+KEPT_ENCODINGS = ("PCM_U8", "PCM_16", "PCM_24", "PCM_32", *FLOAT_ENCODINGS)     # others (MP3, OGG...) are cut to PCM_16
 
 
 class ReviewError(Exception):
@@ -64,6 +66,7 @@ class Settings:
         f_max (float): Highest frequency shown, Hz (0 = all).
         db_range (float): Contrast: dB shown below the loudest sounds.
         cmap (str): Matplotlib colour map.
+        sound_delay_ms (float): Extra delay of the moving bar, for headphones that play late (Bluetooth).
     """
     csv: str = ""
     audio_dir: str = ""
@@ -83,6 +86,7 @@ class Settings:
     f_max: float = 0.0
     db_range: float = 70.0
     cmap: str = "magma"
+    sound_delay_ms: float = 0.0
 
 
 def load_settings(path):
@@ -680,6 +684,8 @@ class Session:
     def _cut(self, item, answer, start_s, end_s, species):
         """Write one selected sound, as recorded (no resampling, no change of level).
 
+        The encoding of the recording is kept, except for compressed ones such as MP3: 16-bit WAV.
+
         Args:
             item (Detection): The detection it was selected from.
             answer (dict[str, str]): Its REVIEW_HEADER values.
@@ -697,10 +703,11 @@ class Session:
         info = sf.info(str(source.path))
         first = round(in_file[0] * info.samplerate)
         audio, rate = sf.read(str(source.path), start=first, frames=round((end_s - start_s) * info.samplerate),
-                              dtype="int32", always_2d=True)
+                              always_2d=True,
+                              dtype="float64" if info.subtype in FLOAT_ENCODINGS else "int32")    # floats read as integers would be 0
         target = self.library_dir / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        sf.write(str(target), audio, rate, subtype=info.subtype if sf.check_format("WAV", info.subtype) else "PCM_16")
+        sf.write(str(target), audio, rate, subtype=info.subtype if info.subtype in KEPT_ENCODINGS else "PCM_16")
         time = item.time + timedelta(seconds=in_recording[0] - item.start_s) if item.time else None
         return {**item.row, **answer, "sound_file": name, "sound_species": species,
                 "sound_start_s": f"{in_recording[0]:.3f}", "sound_end_s": f"{in_recording[1]:.3f}",

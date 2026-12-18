@@ -9,6 +9,7 @@
 *.ogg
 *.gpkg
 *.geojson
+data/
 results/
 *_local.yaml
 !requirements.txt

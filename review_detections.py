@@ -25,8 +25,12 @@ command again to go on. Columns are recognised by their name; others are given i
 or under `columns:` in the YAML file (config/review_example.yaml explains every setting; options of
 the command line win). Nothing is ever sent over the internet.
 
+In the spectrogram: wheel (or two fingers on a trackpad) zooms in time, with Shift it moves left and
+right, with Ctrl it zooms in frequency; click and drag selects a sound.
+
 Keys: y yes, n no, u uncertain, Space play the selected sound or the detection, v play the visible
-part, arrows scroll and zoom, Delete removes the selected sound, b or Page Up previous, Page Down next.
+part, arrows scroll and zoom (Ctrl + up / down: in frequency), Delete removes the selected sound,
+b or Page Up previous, Page Down next.
 
 Writes, in the results folder:
     <table>_reviewed.csv       the table, same columns and separator, + review, comment, reviewer, reviewed_at
